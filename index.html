@@ -1,0 +1,213 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<meta name="theme-color" content="#101820">
+<title>INDIA: LIFE UNLIMITED — Shahdara 3D Prototype</title>
+<style>
+  *{box-sizing:border-box} html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#101820;color:#fff;font-family:system-ui,-apple-system,Segoe UI,sans-serif;touch-action:none}
+  #game{position:fixed;inset:0} canvas{display:block;width:100%;height:100%}
+  #hud{position:fixed;top:12px;left:12px;right:12px;display:flex;justify-content:space-between;gap:8px;pointer-events:none}
+  .panel{background:#101820d9;border:1px solid #ffffff24;border-radius:12px;padding:9px 12px;backdrop-filter:blur(8px);font-size:12px;line-height:1.35;max-width:70%}
+  #title{font-weight:800;font-size:14px;letter-spacing:.3px} #status{opacity:.85;margin-top:3px}
+  button{border:1px solid #ffffff35;background:#172631eF;color:#fff;border-radius:12px;padding:11px 14px;font-weight:650;font-size:13px}
+  #camera{pointer-events:auto;white-space:nowrap}
+  #controls{position:fixed;left:14px;right:14px;bottom:18px;display:flex;justify-content:space-between;align-items:end;pointer-events:none}
+  .pad{display:grid;grid-template-columns:52px 52px 52px;grid-template-rows:48px 48px;gap:5px;pointer-events:auto}
+  .pad button{padding:0;font-size:20px;touch-action:none}
+  .pad .up{grid-column:2;grid-row:1}.pad .left{grid-column:1;grid-row:2}.pad .down{grid-column:2;grid-row:2}.pad .right{grid-column:3;grid-row:2}
+  #hint{max-width:46%;text-align:right;pointer-events:none}
+  #credit{position:fixed;bottom:4px;left:8px;font-size:10px;color:#d7e0e6cc;text-shadow:0 1px 3px #000}
+  #loading{position:fixed;inset:0;display:grid;place-items:center;background:#101820;z-index:5;text-align:center;padding:24px}
+  #loading small{display:block;color:#b9c6ce;margin-top:8px;max-width:320px}
+  @media(min-width:800px){#controls{max-width:700px;left:50%;transform:translateX(-50%)}}
+</style>
+</head>
+<body>
+<div id="game"></div>
+<div id="loading"><div><div style="font-size:23px;font-weight:800">INDIA: LIFE UNLIMITED</div><div>Loading Shahdara 3D prototype…</div><small>Fetching mapped roads and building footprints. An internet connection is required.</small></div></div>
+<div id="hud">
+  <div class="panel"><div id="title">SHAHDARA • 3D TEST ZONE</div><div id="status">Preparing city data…</div></div>
+  <button id="camera">Switch camera</button>
+</div>
+<div id="controls">
+  <div class="pad">
+    <button class="up" data-key="forward">▲</button><button class="left" data-key="left">◀</button>
+    <button class="down" data-key="back">▼</button><button class="right" data-key="right">▶</button>
+  </div>
+  <div class="panel" id="hint">Use arrows to walk<br>Camera: third-person</div>
+</div>
+<div id="credit">Map data © OpenStreetMap contributors · ODbL</div>
+<script type="importmap">
+{"imports":{"three":"https://unpkg.com/three@0.170.0/build/three.module.js"}}
+</script>
+<script type="module">
+import * as THREE from 'three';
+
+const mount = document.getElementById('game');
+const statusEl = document.getElementById('status');
+const loading = document.getElementById('loading');
+const hint = document.getElementById('hint');
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x9db8c7);
+scene.fog = new THREE.Fog(0x9db8c7, 260, 950);
+
+const camera = new THREE.PerspectiveCamera(65, innerWidth/innerHeight, 0.1, 1400);
+camera.position.set(0, 8, 15);
+
+const renderer = new THREE.WebGLRenderer({antialias:true, powerPreference:'high-performance'});
+renderer.setPixelRatio(Math.min(devicePixelRatio || 1, 1.35));
+renderer.setSize(innerWidth, innerHeight);
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.05;
+mount.appendChild(renderer.domElement);
+
+scene.add(new THREE.HemisphereLight(0xe3f2ff, 0x66715e, 2.0));
+const sun = new THREE.DirectionalLight(0xffedcf, 2.2);
+sun.position.set(-120, 220, 100);
+scene.add(sun);
+
+const ground = new THREE.Mesh(new THREE.PlaneGeometry(1800,1800), new THREE.MeshStandardMaterial({color:0x65745d, roughness:1}));
+ground.rotation.x = -Math.PI/2; ground.position.y=-0.18; scene.add(ground);
+
+const player = new THREE.Group();
+const body = new THREE.Mesh(new THREE.CapsuleGeometry(0.42,0.85,4,8), new THREE.MeshStandardMaterial({color:0x246b9c, roughness:.75}));
+body.position.y=.85; player.add(body);
+const head = new THREE.Mesh(new THREE.SphereGeometry(.27,12,10), new THREE.MeshStandardMaterial({color:0xc58d68, roughness:.85}));
+head.position.y=1.58; player.add(head);
+scene.add(player);
+
+const keyState = {forward:false,back:false,left:false,right:false};
+let firstPerson=false, loadedBuildings=0, loadedRoads=0;
+const center = {lat:28.6736, lon:77.2890}; // Shahdara starter area
+const scale = 111000;
+function project(lat,lon){
+  return {x:(lon-center.lon)*scale*Math.cos(center.lat*Math.PI/180), z:-(lat-center.lat)*scale};
+}
+function material(color, rough=.9){return new THREE.MeshStandardMaterial({color,roughness:rough});}
+const roadMat = material(0x34383b,1), footMat=material(0xb9b4a8,1);
+const buildingMats=[0xb7a18a,0xc7bca7,0x9eaaad,0xd0c6b7,0xaaa39a,0xc5a98b].map(c=>material(c,.96));
+
+function addRoad(coords, width){
+  if(coords.length<2)return;
+  const pts=coords.map(([lat,lon])=>{const p=project(lat,lon);return new THREE.Vector3(p.x,.015,p.z)});
+  const curve=new THREE.CatmullRomCurve3(pts);
+  const geo=new THREE.TubeGeometry(curve,Math.max(8,pts.length*4),Math.max(.8,width/2),5,false);
+  const mesh=new THREE.Mesh(geo,roadMat); scene.add(mesh); loadedRoads++;
+}
+function addBuilding(coords,tags){
+  if(coords.length<4)return;
+  const pts=coords.map(([lat,lon])=>project(lat,lon));
+  const shape=new THREE.Shape();
+  shape.moveTo(pts[0].x,pts[0].z);
+  for(let i=1;i<pts.length;i++) shape.lineTo(pts[i].x,pts[i].z);
+  shape.closePath();
+  const levels=Number(tags['building:levels']) || (tags.building==='apartments'?4:2+Math.floor(Math.random()*3));
+  const height=Number(tags.height?.replace?.(' m','')) || levels*3.1;
+  const safeHeight=Math.max(3,Math.min(height,55));
+  const geo=new THREE.ExtrudeGeometry(shape,{depth:safeHeight,bevelEnabled:false});
+  // Shape is in X/Z coordinates; extrusion axis is local Z. Rotate to stand upright.
+  geo.rotateX(-Math.PI/2);
+  const mesh=new THREE.Mesh(geo,buildingMats[Math.floor(Math.random()*buildingMats.length)]);
+  mesh.position.y=0.05; mesh.castShadow=false; mesh.receiveShadow=true;
+  scene.add(mesh);
+  // simple roof cap
+  loadedBuildings++;
+}
+function fallbackBlocks(){
+  // Visible fallback scene if public map service is temporarily unavailable.
+  for(let i=0;i<10;i++) for(let j=0;j<8;j++){
+    if((i+j)%4===0) continue;
+    const w=8+Math.random()*9,d=8+Math.random()*10,h=5+Math.random()*16;
+    const b=new THREE.Mesh(new THREE.BoxGeometry(w,h,d),buildingMats[(i+j)%buildingMats.length]);
+    b.position.set((i-5)*24+w/2,h/2,(j-4)*25); scene.add(b);
+  }
+  for(let z=-100;z<=100;z+=50){
+    const r=new THREE.Mesh(new THREE.BoxGeometry(280,.08,8),roadMat);r.position.set(0,.03,z);scene.add(r);
+  }
+}
+
+async function loadOSM(){
+  const r=0.009; // approx 1 km starter neighbourhood around Shahdara
+  const bbox=[center.lat-r,center.lon-r,center.lat+r,center.lon+r].join(',');
+  const query=`[out:json][timeout:25];(way["building"](${bbox});way["highway"](${bbox}););out body;>;out skel qt;`;
+  const endpoints=['https://overpass-api.de/api/interpreter','https://overpass.kumi.systems/api/interpreter'];
+  let data=null, lastError=null;
+  for(const endpoint of endpoints){
+    try{
+      const response=await fetch(endpoint,{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded;charset=UTF-8'},body:'data='+encodeURIComponent(query)});
+      if(!response.ok) throw new Error('Map server returned '+response.status);
+      data=await response.json(); break;
+    }catch(e){lastError=e;}
+  }
+  if(!data) throw (lastError || new Error('Could not load map data'));
+  const nodes=new Map();
+  for(const el of data.elements) if(el.type==='node') nodes.set(el.id,[el.lat,el.lon]);
+  for(const el of data.elements){
+    if(el.type!=='way'||!el.nodes) continue;
+    const coords=el.nodes.map(id=>nodes.get(id)).filter(Boolean);
+    if(el.tags?.building) addBuilding(coords,el.tags);
+    else if(el.tags?.highway){
+      const type=el.tags.highway;
+      const width=type==='motorway'||type==='trunk'?13:type==='primary'?10:type==='secondary'?8:type==='residential'?5:3.5;
+      addRoad(coords,width);
+    }
+  }
+  if(!loadedBuildings&&!loadedRoads) throw new Error('No mapped features found in this starter area');
+}
+
+function setCamera(){
+  if(firstPerson){
+    camera.position.set(player.position.x,player.position.y+1.55,player.position.z);
+    const dir=new THREE.Vector3(Math.sin(player.rotation.y),0,Math.cos(player.rotation.y));
+    camera.lookAt(camera.position.clone().add(dir));
+    body.visible=false; head.visible=false;
+  }else{
+    const offset=new THREE.Vector3(0,5.5,-10).applyAxisAngle(new THREE.Vector3(0,1,0),player.rotation.y);
+    camera.position.lerp(new THREE.Vector3(player.position.x+offset.x,player.position.y+offset.y,player.position.z+offset.z),.16);
+    camera.lookAt(player.position.x,player.position.y+1.1,player.position.z);
+    body.visible=true; head.visible=true;
+  }
+}
+document.getElementById('camera').addEventListener('click',()=>{
+  firstPerson=!firstPerson;
+  hint.innerHTML=firstPerson?'Use arrows to walk<br>Camera: first-person':'Use arrows to walk<br>Camera: third-person';
+});
+document.querySelectorAll('[data-key]').forEach(btn=>{
+  const k=btn.dataset.key;
+  const on=e=>{e.preventDefault();keyState[k]=true;};
+  const off=e=>{e.preventDefault();keyState[k]=false;};
+  btn.addEventListener('pointerdown',on);btn.addEventListener('pointerup',off);
+  btn.addEventListener('pointerleave',off);btn.addEventListener('pointercancel',off);
+});
+addEventListener('keydown',e=>{if(e.key==='ArrowUp'||e.key==='w')keyState.forward=true;if(e.key==='ArrowDown'||e.key==='s')keyState.back=true;if(e.key==='ArrowLeft'||e.key==='a')keyState.left=true;if(e.key==='ArrowRight'||e.key==='d')keyState.right=true;});
+addEventListener('keyup',e=>{if(e.key==='ArrowUp'||e.key==='w')keyState.forward=false;if(e.key==='ArrowDown'||e.key==='s')keyState.back=false;if(e.key==='ArrowLeft'||e.key==='a')keyState.left=false;if(e.key==='ArrowRight'||e.key==='d')keyState.right=false;});
+addEventListener('resize',()=>{camera.aspect=innerWidth/innerHeight;camera.updateProjectionMatrix();renderer.setSize(innerWidth,innerHeight);renderer.setPixelRatio(Math.min(devicePixelRatio||1,1.35));});
+
+let last=0;
+renderer.setAnimationLoop((time)=>{
+  const dt=Math.min((time-last)/1000||0,0.04);last=time;
+  const move=new THREE.Vector3((keyState.right?1:0)-(keyState.left?1:0),0,(keyState.back?1:0)-(keyState.forward?1:0));
+  if(move.lengthSq()>0){
+    move.normalize();
+    player.rotation.y=Math.atan2(move.x,move.z);
+    player.position.addScaledVector(move,dt*12);
+  }
+  setCamera();
+  renderer.render(scene,camera);
+});
+
+try{
+  await loadOSM();
+  statusEl.textContent=`Loaded ${loadedBuildings} mapped buildings · ${loadedRoads} road segments`;
+}catch(err){
+  fallbackBlocks();
+  statusEl.textContent='Offline/map-service fallback scene · '+err.message;
+}
+loading.style.display='none';
+</script>
+</body>
+</html>
